@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import __app_name__, __author__, __github_url__, __version__
 from .gpg_service import GPGService
+from .sq_service import SqService
 from .models import GPGKey
 from .output_dialog import confirm_output
 
@@ -97,7 +99,7 @@ class AboutDialog(QDialog):
 
 
 class GenerateKeyDialog(QDialog):
-    def __init__(self, gpg: GPGService, parent=None) -> None:
+    def __init__(self, gpg: GPGService | SqService, parent=None) -> None:
         super().__init__(parent)
         self.gpg = gpg
         self.setWindowTitle("Generate key")
@@ -112,7 +114,7 @@ class GenerateKeyDialog(QDialog):
         self.email_edit = QLineEdit()
         self.comment_edit = QLineEdit()
         self.preset_combo = QComboBox()
-        self.preset_combo.addItems(["Modern ECC", "RSA 3072", "RSA 4096"])
+        self.preset_combo.addItems(self.gpg.key_presets)
         self.no_expiry = QCheckBox("No expiry")
         self.no_expiry.setChecked(True)
         self.expiry_edit = QLineEdit("1y")
@@ -279,7 +281,7 @@ class TrustKeyDialog(QDialog):
         return str(value) if value else ""
 
 class ManageKeysDialog(QDialog):
-    def __init__(self, gpg: GPGService, parent=None, *, embedded: bool = False) -> None:
+    def __init__(self, gpg: GPGService | SqService, parent=None, *, embedded: bool = False) -> None:
         super().__init__(parent)
         if embedded:
             self.setWindowFlags(Qt.Widget)
@@ -344,6 +346,14 @@ class ManageKeysDialog(QDialog):
         btn_row.addWidget(self.generate_btn, 3, 0, 1, 2)
 
         layout.addLayout(btn_row)
+        if isinstance(self.gpg, SqService):
+            self.import_btn.setText("Import certificate from file")
+            self.import_clipboard_btn.setText("Import certificate from clipboard")
+            import_secret = QPushButton("Import secret key from file")
+            import_secret.clicked.connect(lambda: self.import_key(secret=True))
+            btn_row.addWidget(import_secret, 2, 1)
+            self.trust_btn.setText("Manage local trust link")
+        self.delete_btn.setVisible("delete" not in self.gpg.unavailable)
 
         self.output = QTextEdit()
         self.output.setReadOnly(True)
@@ -451,7 +461,7 @@ class ManageKeysDialog(QDialog):
             self.output.setPlainText(msg)
             QMessageBox.critical(self, "Export failed", msg)
 
-    def import_key(self) -> None:
+    def import_key(self, *, secret: bool = False) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Import key",
@@ -463,7 +473,9 @@ class ManageKeysDialog(QDialog):
 
         before = {key.fingerprint for key in self.public_keys}
 
-        result = self.gpg.import_key_file(path)
+        result = (
+            self.gpg.import_secret_key_file(path) if secret else self.gpg.import_key_file(path)
+        )
         if result.ok:
             self.refresh_keys()
             after = {key.fingerprint for key in self.public_keys}
@@ -576,6 +588,9 @@ class ManageKeysDialog(QDialog):
         self.configure_trust(fingerprint)
 
     def configure_trust(self, fingerprint: str) -> None:
+        if isinstance(self.gpg, SqService):
+            self._configure_sq_trust(fingerprint)
+            return
         secret_keys = self.gpg.list_secret_keys()
 
         dialog = TrustKeyDialog(self.gpg, fingerprint, secret_keys, self)
@@ -614,6 +629,30 @@ class ManageKeysDialog(QDialog):
         self.refresh_keys()
         self.output.setPlainText("\n".join(messages))
         QMessageBox.information(self, "Done", "\n".join(messages))
+
+
+    def _configure_sq_trust(self, fingerprint: str) -> None:
+        key = next((key for key in self.public_keys if key.fingerprint == fingerprint), None)
+        if key is None or not key.user_ids:
+            QMessageBox.warning(self, "No user ID", "This certificate has no selectable user ID.")
+            return
+        user_id, selected = QInputDialog.getItem(
+            self, "Sequoia trust link", "User ID", key.user_ids, editable=False,
+        )
+        if not selected:
+            return
+        choice, selected = QInputDialog.getItem(
+            self, "Sequoia trust link",
+            f"Choose a local trust action for fingerprint {fingerprint}",
+            ("Authenticate this binding", "Retract the local link"), editable=False,
+        )
+        if not selected:
+            return
+        result = self.gpg.set_link(fingerprint, user_id, choice == "Authenticate this binding")
+        self.refresh_keys()
+        self.output.setPlainText(result.error or result.stderr.strip() or "sq updated the local link.")
+        if not result.ok:
+            QMessageBox.critical(self, "Trust update failed", self.gpg.describe_generic_failure(result))
 
 
 class RecipientPickerDialog(QDialog):

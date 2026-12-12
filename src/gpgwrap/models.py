@@ -14,6 +14,7 @@ class GPGStatus:
 class GPGSignature:
     key: str
     state: str
+    trust: str = ""
 
 
 @dataclass
@@ -26,6 +27,8 @@ class GPGResult:
     signatures: List[GPGSignature] = field(default_factory=list)
     decryption_ok: bool = False
     error: str = ""
+    summary: str = ""
+    signature_warning: bool = False
 
     def status_lines(self) -> List[str]:
         lines: List[str] = []

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QGroupBox,
+    QInputDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -39,6 +40,7 @@ from .models import GPGKey, GPGResult
 from .operations import run_process_dialog
 from .output_dialog import confirm_output
 from .profiles import detect_cli
+from .sq_service import SqService
 from .profile_settings import ProfileDialog, ProfileSettings
 from .window_style import apply_window_style
 from .title_bar import TitleBar
@@ -233,6 +235,8 @@ class MainWindow(QMainWindow):
                 notice = str(error)
             self.profile_store.settings.setValue("activeProfile", profile.id)
             directory = profile.home or "GnuPG default (respects GNUPGHOME)"
+            if self.gpg is not None:
+                notice = "\n".join(filter(None, (notice, *self.gpg.unavailable.values())))
             self.profile_details.setText(
                 f"{profile.label}\n{profile.version or profile.backend}\n"
                 f"Executable: {profile.binary}\nKey directory: {directory}"
@@ -259,10 +263,21 @@ class MainWindow(QMainWindow):
             self._show_keys_panel()
 
     def _service_for(self, profile):
-        return GPGService(
-            runner=lambda command, data: run_process_dialog(self, command, data),
-            profile=profile,
+        def runner(command, data):
+            return run_process_dialog(self, command, data)
+
+        if profile.backend == "sq":
+            return SqService(profile, runner, self._prompt_sq_password)
+        return GPGService(runner=runner, profile=profile)
+
+    def _prompt_sq_password(self):
+        parent = QApplication.activeModalWidget() or self
+        password, confirmed = QInputDialog.getText(
+            parent, "Sequoia passphrase",
+            "Enter the key or message passphrase. Leave blank for an unlocked key.",
+            QLineEdit.Password,
         )
+        return password if confirmed else None
 
     def _apply_capabilities(self) -> None:
         self._apply_tab_actions(self.tabs.currentIndex())
@@ -1081,7 +1096,7 @@ class MainWindow(QMainWindow):
                 self.text_editor.setPlainText(result.stdout)
                 summary = gpg.describe_decrypt_result(result)
                 self.text_status_label.setText(f"Status: {summary}")
-                if not result.ok:
+                if not result.ok or result.signature_warning:
                     QMessageBox.warning(self, "Decrypted with signature warnings", summary)
             else:
                 msg = gpg.describe_decrypt_result(result)
@@ -1223,7 +1238,7 @@ class MainWindow(QMainWindow):
             if result.ok or result.decryption_ok:
                 summary = gpg.describe_decrypt_result(result)
                 self.file_status_label.setText(f"Status: {summary}")
-                if not result.ok:
+                if not result.ok or result.signature_warning:
                     QMessageBox.warning(self, "Decrypted with signature warnings", summary)
             else:
                 msg = gpg.describe_decrypt_result(result)

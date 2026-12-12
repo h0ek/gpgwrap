@@ -41,14 +41,29 @@ class BackendProfile:
                    version, str(directory))
 
 
-def detect_cli(executable: str) -> tuple[str, str]:
+def _version_command(executable: str, argument: str) -> str:
     try:
         version = subprocess.run(
-            [executable, "--version"], capture_output=True, check=True, timeout=5
-        ).stdout.decode("utf-8", errors="replace")
+            [executable, argument], stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=5,
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise ValueError(f"Could not detect the CLI version: {error}") from error
+    if version.returncode != 0:
+        return ""
+    return (version.stdout or version.stderr).decode("utf-8", errors="replace")
+
+
+def detect_cli(executable: str) -> tuple[str, str]:
+    version = _version_command(executable, "--version")
     first = version.splitlines()[0] if version else ""
     if re.fullmatch(r"gpg\s+\((?:GnuPG|FreePG)[^)]*\)\s+\S+.*", first, re.I):
         return "gnupg", first
-    raise ValueError("This executable did not identify itself as a supported GnuPG CLI.")
+    if not version:
+        version = _version_command(executable, "version")
+        first = version.splitlines()[0] if version else ""
+        if re.fullmatch(r"sq 1\.5\.[1-9][0-9]*", first):
+            return "sq", first
+        if first.startswith("sq "):
+            raise ValueError("This release requires sq 1.5.1 or a later 1.5.x patch release.")
+    raise ValueError("This executable did not identify itself as a supported OpenPGP CLI.")

@@ -13,6 +13,9 @@ from .profiles import BackendProfile
 
 
 class GPGService:
+    key_presets = ("Modern ECC", "RSA 3072", "RSA 4096")
+    unavailable = {}
+
     def __init__(
         self, gpg_binary: str = "gpg", runner=execute_process,
         *, profile: BackendProfile | None = None,
@@ -32,9 +35,8 @@ class GPGService:
 
     def _parse_statuses(self, stderr: str) -> List[GPGStatus]:
         items: List[GPGStatus] = []
-        for line in stderr.splitlines():
-            line = line.strip()
-            if not line.startswith("[GNUPG:]"):
+        for line in stderr.split("\n"):
+            if not line.startswith("[GNUPG:] "):
                 continue
             raw = line[len("[GNUPG:]") :].strip()
             if not raw:
@@ -96,6 +98,8 @@ class GPGService:
             "KEYEXPIRED",
             "SIGEXPIRED",
             "KEYREVOKED",
+            "TRUST_UNDEFINED", "TRUST_NEVER", "TRUST_MARGINAL",
+            "TRUST_FULLY", "TRUST_ULTIMATE",
         }
         groups: List[List[GPGStatus]] = []
         current: List[GPGStatus] | None = None
@@ -147,7 +151,12 @@ class GPGService:
                 state = "valid"
             else:
                 state = "unverified"
-            signatures.append(GPGSignature(key, state))
+            trust = next(
+                (item.tag.removeprefix("TRUST_").lower()
+                 for item in reversed(group) if item.tag.startswith("TRUST_")),
+                "",
+            )
+            signatures.append(GPGSignature(key, state, trust))
         return signatures
 
     def _assess_decryption(self, result: GPGResult) -> GPGResult:
@@ -176,10 +185,14 @@ class GPGService:
                 or (result.returncode in (1, 2) and signature_failure)
             )
         )
-        if tags & fatal or unrelated_failure:
+        result.signature_warning = signature_failure or any(
+            item.trust not in {"fully", "ultimate"} for item in result.signatures
+        )
+        if not result.decryption_ok:
             result.ok = False
-        if not result.decryption_ok and not result.ok:
             result.stdout = ""
+            if result.returncode == 0 and not result.error and "DECRYPTION_OKAY" not in tags:
+                result.error = "GnuPG did not report decryption. Use Verify for signed-only data."
         return result
 
     def _write_file(
@@ -504,6 +517,8 @@ class GPGService:
         if signatures:
             summary = "\n".join(
                 f"{signature.key}: {descriptions[signature.state]}"
+                + (f" Signer trust: {signature.trust or 'not reported'}."
+                   if signature.state == "valid" else "")
                 for signature in signatures
             )
             if not result.ok and all(item.state == "valid" for item in signatures):
