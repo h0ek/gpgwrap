@@ -1,19 +1,19 @@
 # GPGWrap
 
-GPGWrap is a lightweight Linux desktop GUI for common OpenPGP tasks using GnuPG or Sequoia command-line tools.
+GPGWrap is a Linux desktop GUI for GnuPG (`gpg`) and Sequoia PGP (`sq`), with optional support for Sequoia Chameleon (`gpg-sq`). It lets you encrypt, decrypt, sign, and verify text or files, and manage keys using the selected backend.
 
-It provides a simple interface for encrypting, decrypting, signing, and verifying text or files, plus basic key management and key generation.
+Use **Settings → Detect backends** to find supported tools on your PATH, then switch between saved profiles from the main window. Each profile can use its own key directory or the backend’s default.
+
+With a supported Sequoia `sq` version, GPGWrap offers RFC 9980 key presets for hybrid post-quantum encryption and signatures.
 
 ![GPGWrap screenshot](https://raw.githubusercontent.com/h0ek/gpgwrap/main/screenshot.webp)
 
 ## Features
 
 The **Encrypt / Decrypt**, **Sign / Verify**, **Keys**, and **Settings** tabs
-share a profile selector. Encrypt, decrypt, sign, and verify in Text or File mode.
-In Settings, enter a CLI executable manually or use **Detect backends** to find
-`gpg`, `gpg2`, `gpg-sq`, and `sq` on PATH. Select a detected result to fill
-the form, then save the profile. Leave **Key directory** blank to use the
-backend's default directory and inherited environment.
+share a profile selector. Detection checks `gpg`, `gpg2`, `gpg-sq`, and `sq`.
+Select a result to fill the form or enter an executable manually, then save the
+profile. Leave **Key directory** blank to inherit the backend's environment.
 Operations use the profile selected when they start. Switching profiles reloads
 keys and clears recipients and signing keys.
 
