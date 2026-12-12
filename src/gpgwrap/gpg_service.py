@@ -9,12 +9,23 @@ from typing import List, Optional
 from .file_io import AtomicOutput
 from .models import GPGKey, GPGResult, GPGSignature, GPGStatus
 from .process import execute_process
+from .profiles import BackendProfile
 
 
 class GPGService:
-    def __init__(self, gpg_binary: str = "gpg", runner=execute_process) -> None:
-        self.gpg_binary = gpg_binary
+    def __init__(
+        self, gpg_binary: str = "gpg", runner=execute_process,
+        *, profile: BackendProfile | None = None,
+    ) -> None:
+        self.profile = profile or BackendProfile.system()
+        self.gpg_binary = profile.binary if profile else gpg_binary
         self.runner = runner
+
+    def _profile_arguments(self) -> list[str]:
+        if self.profile.home is None:
+            return []
+        Path(self.profile.home).mkdir(mode=0o700, parents=True, exist_ok=True)
+        return ["--homedir", self.profile.home]
 
     def check_gpg_available(self) -> bool:
         return shutil.which(self.gpg_binary) is not None
@@ -36,16 +47,17 @@ class GPGService:
         return GPGResult(False, "", "", returncode, error=message)
 
     def _run_text(self, args: List[str], input_text: Optional[str] = None) -> GPGResult:
-        command = [
-            self.gpg_binary,
-            "--batch",
-            "--no-tty",
-            "--status-fd=2",
-            "--display-charset",
-            "utf-8",
-            *args,
-        ]
         try:
+            command = [
+                self.gpg_binary,
+                *self._profile_arguments(),
+                "--batch",
+                "--no-tty",
+                "--status-fd=2",
+                "--display-charset",
+                "utf-8",
+                *args,
+            ]
             data = input_text.encode("utf-8") if input_text is not None else None
             completed = self.runner(command, data)
         except (OSError, ValueError, UnicodeError) as error:
