@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from .gpg_service import GPGService
@@ -10,9 +11,11 @@ class ChameleonService(GPGService):
     }
 
     def _profile_arguments(self) -> list[str]:
-        if self.profile.backend != "chameleon" or self.profile.home is None:
-            raise ValueError("Chameleon requires an explicit profile and key directory.")
-        if (Path(self.profile.home) / "secring.gpg").exists():
+        if self.profile.backend != "chameleon":
+            raise ValueError("Chameleon requires a Chameleon profile.")
+        configured = self.profile.home or os.environ.get("GNUPGHOME")
+        home = Path(configured) if configured else Path.home() / ".gnupg"
+        if (home / "secring.gpg").exists():
             raise ValueError("Choose a Chameleon directory without a legacy secring.gpg to avoid CLI migration.")
         return super()._profile_arguments()
 

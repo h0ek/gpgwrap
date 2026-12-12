@@ -2,7 +2,7 @@
 
 ## Added
 
-- Saved OpenPGP profiles with a custom CLI executable and key directory.
+- Saved OpenPGP profiles with on-demand CLI detection and optional key-directory overrides.
 - Encrypt / Decrypt, Sign / Verify, Keys, and Settings tabs.
 - Native Sequoia `sq` operations, local trust links, and RFC 9980 key presets for hybrid ML-KEM encryption and ML-DSA signatures.
 - Optional Sequoia Chameleon profile and verification of inline-signed files.

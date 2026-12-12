@@ -33,8 +33,8 @@ class SqService:
     def __init__(
         self, profile: BackendProfile, runner=execute_process, password_provider=lambda: "",
     ):
-        if profile.backend != "sq" or profile.home is None:
-            raise ValueError("sq requires a Sequoia profile with its own key directory.")
+        if profile.backend != "sq":
+            raise ValueError("sq requires a Sequoia profile.")
         self.profile = profile
         self.runner = runner
         self.password_provider = password_provider
@@ -60,21 +60,26 @@ class SqService:
     def _failure(self, message: str, code: int = 1) -> GPGResult:
         return GPGResult(False, "", "", code, error=message)
 
+    def _command(self) -> list[str]:
+        command = [self.profile.binary, "--cli-version", "1.5.1", "--batch"]
+        if self.profile.home is None:
+            return command
+        home = Path(self.profile.home)
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return [
+            "/usr/bin/env", "-u", "GPG_AGENT_INFO", "-u", "GNUPG_SOCK_DIR",
+            "-u", "SEQUOIA_CERT_STORE", "-u", "SEQUOIA_KEY_STORE", "-u", "PGP_CERT_D",
+            "LC_ALL=C", f"GNUPGHOME={home / 'gnupg'}", *command, "--home", str(home),
+        ]
+
     def _run(
         self, args: list[str], data: bytes | None = None, password: str = "",
         *, decode_stdout: bool = True,
     ) -> GPGResult:
         try:
-            home = Path(self.profile.home)
-            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            command = self._command()
             with tempfile.TemporaryDirectory(prefix="gpgwrap-sq-") as directory:
                 temp = Path(directory)
-                command = [
-                    "/usr/bin/env", "-u", "GPG_AGENT_INFO", "-u", "GNUPG_SOCK_DIR",
-                    "-u", "SEQUOIA_CERT_STORE", "-u", "SEQUOIA_KEY_STORE", "-u", "PGP_CERT_D",
-                    "LC_ALL=C", f"GNUPGHOME={home / 'gnupg'}", self.profile.binary,
-                    "--cli-version", "1.5.1", "--home", str(home), "--batch",
-                ]
                 if password:
                     passfile = temp / "password"
                     passfile.touch(mode=0o600)

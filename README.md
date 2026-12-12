@@ -10,7 +10,10 @@ It provides a simple interface for encrypting, decrypting, signing, and verifyin
 
 The **Encrypt / Decrypt**, **Sign / Verify**, **Keys**, and **Settings** tabs
 share a profile selector. Encrypt, decrypt, sign, and verify in Text or File mode.
-Add profiles in Settings by choosing a label, CLI executable, and key directory.
+In Settings, enter a CLI executable manually or use **Detect backends** to find
+`gpg`, `gpg2`, `gpg-sq`, and `sq` on PATH. Select a detected result to fill
+the form, then save the profile. Leave **Key directory** blank to use the
+backend's default directory and inherited environment.
 Operations use the profile selected when they start. Switching profiles reloads
 keys and clears recipients and signing keys.
 
@@ -51,9 +54,10 @@ keys and clears recipients and signing keys.
   Fedora GnuPG 2.4.9 and standalone upstream GnuPG 2.5.25. The System gpg
   profile keeps GnuPG's default key directory, including `GNUPGHOME`.
 - Sequoia `sq` 1.5.1 or later in the 1.5 series for Sequoia profiles. Select a
-  Sequoia home directory. GPGWrap prompts for passphrases in the GUI.
+  Sequoia home directory when you want a separate store. GPGWrap prompts for
+  passphrases in the GUI.
 - Optional Sequoia Chameleon 0.13.2 or later in the 0.13 series for a separate
-  Chameleon profile. Select `gpg-sq` or its `gpg` alias and a dedicated directory
+  Chameleon profile. Select `gpg-sq` or its `gpg` alias. Use a directory
   without a legacy `secring.gpg`. Chameleon uses GnuPG's `gpg-agent` and stores
   public certificate imports in its `pubring.cert.d` overlay.
 

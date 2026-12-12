@@ -284,3 +284,13 @@ def test_replacing_full_text_preserves_decrypted_payload(window):
     assert window.text_editor.toPlainText() == original
     window.text_editor.appendPlainText("more")
     assert window.text_editor.toPlainText() == "  text\u00a0\nline   \nmore"
+
+
+def test_settings_detect_button_starts_discovery_only_when_clicked(window, monkeypatch):
+    calls = []
+    monkeypatch.setattr(window, "_edit_profile", lambda edit, **options: calls.append((edit, options)))
+    window.tabs.setCurrentIndex(3)
+    assert not calls
+    assert window.detect_backends_button.text() == "Detect backends"
+    window.detect_backends_button.click()
+    assert calls == [(False, {"discover": True})]

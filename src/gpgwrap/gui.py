@@ -194,10 +194,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.profile_details)
         row = QHBoxLayout()
         add = QPushButton("Add profile")
+        self.detect_backends_button = QPushButton("Detect backends")
         self.edit_profile_button = QPushButton("Edit profile")
         self.remove_profile_button = QPushButton("Remove profile")
         for button, callback in (
             (add, lambda: self._edit_profile(False)),
+            (self.detect_backends_button, lambda: self._edit_profile(False, discover=True)),
             (self.edit_profile_button, lambda: self._edit_profile(True)),
             (self.remove_profile_button, self._remove_profile),
         ):
@@ -207,7 +209,7 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return page
 
-    def _populate_profiles(self, selected: str) -> None:
+    def _populate_profiles(self, selected: str, *, validated: bool = False) -> None:
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         for profile in self.profiles:
@@ -215,9 +217,9 @@ class MainWindow(QMainWindow):
         index = self.profile_combo.findData(selected)
         self.profile_combo.setCurrentIndex(index)
         self.profile_combo.blockSignals(False)
-        self._switch_profile(index)
+        self._switch_profile(index, validated=validated)
 
-    def _switch_profile(self, index: int) -> None:
+    def _switch_profile(self, index: int, *, validated: bool = False) -> None:
         profile = self.profiles[index] if index >= 0 else None
         editable = profile is not None and profile.id != "system"
         self.edit_profile_button.setEnabled(editable)
@@ -226,19 +228,20 @@ class MainWindow(QMainWindow):
         notice = self.profile_store.warning
         if profile is not None:
             try:
-                backend, version = detect_cli(profile.binary)
-                if profile.id == "system" and backend == "chameleon":
-                    raise ValueError("System gpg is Chameleon. Add an explicit Chameleon profile with its own key directory.")
-                if backend != profile.backend:
-                    raise ValueError(
-                        f"The CLI identifies as {backend}. Edit this profile to select it explicitly."
-                    )
-                profile = replace(profile, version=version)
+                if not validated:
+                    backend, version = detect_cli(profile.binary)
+                    if profile.id == "system" and backend == "chameleon":
+                        raise ValueError("System gpg is Chameleon. Add a Chameleon profile in Settings.")
+                    if backend != profile.backend:
+                        raise ValueError(
+                            f"The CLI identifies as {backend}. Edit this profile to select it explicitly."
+                        )
+                    profile = replace(profile, version=version)
                 self.gpg = self._service_for(profile)
             except ValueError as error:
                 notice = str(error)
             self.profile_store.settings.setValue("activeProfile", profile.id)
-            directory = profile.home or "GnuPG default (respects GNUPGHOME)"
+            directory = profile.home or "Backend default (inherits the environment)"
             if self.gpg is not None:
                 notice = "\n".join(filter(None, (notice, *self.gpg.unavailable.values())))
             pq_status = f"\n\n{self.gpg.pq_status}" if self.gpg is not None else ""
@@ -289,19 +292,22 @@ class MainWindow(QMainWindow):
     def _apply_capabilities(self) -> None:
         self._apply_tab_actions(self.tabs.currentIndex())
 
-    def _edit_profile(self, edit: bool) -> None:
+    def _edit_profile(self, edit: bool, *, discover: bool = False) -> None:
         index = self.profile_combo.currentIndex()
         if edit and index <= 0:
             return
-        dialog = ProfileDialog(self.profiles[index] if edit else None, self)
-        if not dialog.exec():
+        dialog = ProfileDialog(self.profiles[index] if edit else None, self, discover=discover)
+        accepted = dialog.exec()
+        profile = dialog.profile
+        dialog.deleteLater()
+        if not accepted:
             return
         profiles = list(self.profiles)
         if edit:
-            profiles[index] = dialog.profile
+            profiles[index] = profile
         else:
-            profiles.append(dialog.profile)
-        self._save_profiles(profiles, dialog.profile.id)
+            profiles.append(profile)
+        self._save_profiles(profiles, profile.id, validated=True)
 
     def _remove_profile(self) -> None:
         index = self.profile_combo.currentIndex()
@@ -314,10 +320,10 @@ class MainWindow(QMainWindow):
         ) == QMessageBox.Yes:
             self._save_profiles(self.profiles[:index] + self.profiles[index + 1:], "system")
 
-    def _save_profiles(self, profiles, selected: str) -> None:
+    def _save_profiles(self, profiles, selected: str, *, validated: bool = False) -> None:
         if self.profile_store.save(profiles):
             self.profiles = profiles
-            self._populate_profiles(selected)
+            self._populate_profiles(selected, validated=validated)
         else:
             self._show_error("Settings error", self.profile_store.warning or "Could not save profiles.")
 
