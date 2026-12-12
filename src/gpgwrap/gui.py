@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
+from .chameleon_service import ChameleonService
 from .dialogs import AboutDialog, ManageKeysDialog, RecipientPickerDialog
 from .gpg_service import GPGService
 from .models import GPGKey, GPGResult
@@ -225,6 +226,8 @@ class MainWindow(QMainWindow):
         if profile is not None:
             try:
                 backend, version = detect_cli(profile.binary)
+                if profile.id == "system" and backend == "chameleon":
+                    raise ValueError("System gpg is Chameleon. Add an explicit Chameleon profile with its own key directory.")
                 if backend != profile.backend:
                     raise ValueError(
                         f"The CLI identifies as {backend}. Edit this profile to select it explicitly."
@@ -269,6 +272,8 @@ class MainWindow(QMainWindow):
 
         if profile.backend == "sq":
             return SqService(profile, runner, self._prompt_sq_password)
+        if profile.backend == "chameleon":
+            return ChameleonService(runner=runner, profile=profile)
         return GPGService(runner=runner, profile=profile)
 
     def _prompt_sq_password(self):

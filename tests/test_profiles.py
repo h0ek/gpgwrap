@@ -64,3 +64,41 @@ def test_profile_uses_its_own_key_store_and_agent(variable, tmp_path):
                 [str(conf), "--homedir", home, "--kill", "gpg-agent"],
                 check=True, timeout=15,
             )
+
+
+def test_real_chameleon_alias_and_overlay(tmp_path):
+    from gpgwrap.chameleon_service import ChameleonService
+
+    binary = os.environ.get("GPGWRAP_CHAMELEON")
+    if not binary:
+        pytest.skip("Set GPGWRAP_CHAMELEON to test the installed Chameleon.")
+    executable = tmp_path / "gpg"
+    executable.symlink_to(binary)
+    home = tmp_path / "home"
+    profile = BackendProfile.detect("Chameleon", str(executable), str(home))
+    assert profile.backend == "chameleon"
+    assert profile.binary == str(executable)
+    service = ChameleonService(profile=profile)
+    assert service.list_public_keys() == []
+    fixture = Path(__file__).parent / "fixtures" / "public.asc"
+    assert service.import_key_file(str(fixture)).ok
+    keys = service.list_public_keys()
+    assert len(keys) == 1
+    assert (home / "pubring.cert.d").is_dir()
+    assert GPGService(profile=BackendProfile(
+        "native", "GnuPG", "gnupg", "/usr/bin/gpg", "", str(home),
+    )).list_public_keys() == []
+    assert service.set_ownertrust(keys[0].fingerprint, "ultimate").ok
+    assert not service.delete_key(keys[0].fingerprint).ok
+    assert not service.sign_public_key(keys[0].fingerprint, "signer").ok
+
+
+def test_chameleon_refuses_legacy_secret_ring(tmp_path):
+    from gpgwrap.chameleon_service import ChameleonService
+
+    (tmp_path / "secring.gpg").touch()
+    profile = BackendProfile("id", "Chameleon", "chameleon", "gpg-sq", "", str(tmp_path))
+    service = ChameleonService(profile=profile, runner=lambda *args: pytest.fail("CLI ran"))
+    result = service.import_key_text("placeholder")
+    assert not result.ok
+    assert "CLI migration" in result.error

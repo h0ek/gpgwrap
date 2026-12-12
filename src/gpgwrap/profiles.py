@@ -57,6 +57,15 @@ def _version_command(executable: str, argument: str) -> str:
 def detect_cli(executable: str) -> tuple[str, str]:
     version = _version_command(executable, "--version")
     first = version.splitlines()[0] if version else ""
+    if re.match(r"gpg\s+\(GnuPG-compatible\s+Sequoia\s+Chameleon\)", first, re.I):
+        chameleon = next(
+            (line for line in version.splitlines()
+             if re.fullmatch(r"Sequoia gpg Chameleon 0\.13\.(?:[2-9]|[1-9][0-9]+)", line)),
+            "",
+        )
+        if chameleon:
+            return "chameleon", chameleon
+        raise ValueError("This release requires Chameleon 0.13.2 or a later 0.13.x patch release.")
     if re.fullmatch(r"gpg\s+\((?:GnuPG|FreePG)[^)]*\)\s+\S+.*", first, re.I):
         return "gnupg", first
     if not version:

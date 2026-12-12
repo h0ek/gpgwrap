@@ -208,17 +208,19 @@ class TrustKeyDialog(QDialog):
         self.target_fingerprint = target_fingerprint
         self.secret_keys = secret_keys
 
-        self.setWindowTitle("Trust / sign key")
+        self.can_certify = "certify" not in self.gpg.unavailable
+        self.setWindowTitle("Trust / sign key" if self.can_certify else "Set ownertrust")
         self.resize(560, 260)
         self._build_ui()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
 
-        info = QLabel(
-            "Use this dialog after verifying the key fingerprint out-of-band.\n"
+        instruction = (
             "Local signature is usually enough to make the key usable for encryption."
+            if self.can_certify else self.gpg.unavailable["certify"]
         )
+        info = QLabel("Use this dialog after verifying the key fingerprint out-of-band.\n" + instruction)
         info.setWordWrap(True)
         layout.addWidget(info)
 
@@ -231,7 +233,7 @@ class TrustKeyDialog(QDialog):
         for key in self.secret_keys:
             self.signer_combo.addItem(f"{key.primary_uid} | {key.key_id}", key.key_id)
 
-        has_secret_keys = bool(self.secret_keys)
+        has_secret_keys = self.can_certify and bool(self.secret_keys)
 
         self.sign_key_check = QCheckBox("Sign this key")
         self.sign_key_check.setChecked(has_secret_keys)
@@ -254,9 +256,10 @@ class TrustKeyDialog(QDialog):
         self.ownertrust_combo.addItem("Ultimate", "ultimate")
 
         form.addRow("Target fingerprint:", self.target_edit)
-        form.addRow("Sign key:", self.sign_key_check)
-        form.addRow("Sign with secret key:", self.signer_combo)
-        form.addRow("Certification:", self.local_sign_check)
+        if self.can_certify:
+            form.addRow("Sign key:", self.sign_key_check)
+            form.addRow("Sign with secret key:", self.signer_combo)
+            form.addRow("Certification:", self.local_sign_check)
         form.addRow("Ownertrust:", self.ownertrust_combo)
 
         layout.addLayout(form)
@@ -328,7 +331,8 @@ class ManageKeysDialog(QDialog):
         self.import_clipboard_btn = QPushButton("Import key from clipboard")
         self.import_clipboard_btn.clicked.connect(self.import_key_from_clipboard)
 
-        self.trust_btn = QPushButton("Trust / sign key")
+        trust_label = "Set ownertrust" if "certify" in self.gpg.unavailable else "Trust / sign key"
+        self.trust_btn = QPushButton(trust_label)
         self.trust_btn.clicked.connect(self.configure_trust_for_selected_key)
 
         self.delete_btn = QPushButton("Delete key")
@@ -591,7 +595,7 @@ class ManageKeysDialog(QDialog):
         if isinstance(self.gpg, SqService):
             self._configure_sq_trust(fingerprint)
             return
-        secret_keys = self.gpg.list_secret_keys()
+        secret_keys = self.gpg.list_secret_keys() if "certify" not in self.gpg.unavailable else []
 
         dialog = TrustKeyDialog(self.gpg, fingerprint, secret_keys, self)
         if not dialog.exec():
