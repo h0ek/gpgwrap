@@ -18,7 +18,15 @@ REPORT = re.compile(
 
 
 class SqService:
-    key_presets = ("Modern ECC", "RSA 3072", "RSA 4096")
+    classical_presets = {
+        "Modern ECC": ("cv25519", "rfc4880"),
+        "RSA 3072": ("rsa3k", "rfc4880"),
+        "RSA 4096": ("rsa4k", "rfc4880"),
+    }
+    pq_presets = {
+        "ML-KEM-768 + X25519 (encryption)": ("cv25519", "rfc4880"),
+        "ML-KEM-768 + X25519 and ML-DSA-65 + Ed25519": ("mldsa65-ed25519", "rfc9580"),
+    }
     unavailable = {"delete": "sq has no certificate-store deletion command."}
 
     def __init__(
@@ -29,6 +37,24 @@ class SqService:
         self.profile = profile
         self.runner = runner
         self.password_provider = password_provider
+
+    @property
+    def _supports_pq_presets(self) -> bool:
+        match = re.search(r"\(OpenSSL ([0-9]+)\.([0-9]+)\.", self.profile.version)
+        return bool(match and tuple(map(int, match.groups())) >= (3, 5))
+
+    @property
+    def key_presets(self) -> tuple[str, ...]:
+        return tuple(self.classical_presets) + (
+            tuple(self.pq_presets) if self._supports_pq_presets else ()
+        )
+
+    @property
+    def pq_status(self) -> str:
+        policy = "sq has no CLI option requiring PQ encryption for every recipient."
+        if self._supports_pq_presets:
+            return f"RFC 9980 ML-KEM and ML-DSA key presets are available. {policy}"
+        return f"PQ key presets require an sq build using OpenSSL 3.5 or later. {policy}"
 
     def _failure(self, message: str, code: int = 1) -> GPGResult:
         return GPGResult(False, "", "", code, error=message)
@@ -263,15 +289,16 @@ class SqService:
             return self._failure("Name, email and passphrase are required.")
         if any(c in value for value in (name, email, comment) for c in "<>\r\n\0"):
             return self._failure("Key fields must not contain angle brackets, line breaks or NUL characters.")
-        suites = dict(zip(self.key_presets, ("cv25519", "rsa3k", "rsa4k")))
-        if preset not in suites:
+        if preset not in self.key_presets:
             return self._failure("Unsupported key preset.")
+        suite, profile = (self.classical_presets | self.pq_presets)[preset]
+        algorithm = ["--encryption-algorithm", "mlkem768-x25519"] if preset in self.pq_presets else []
         if re.fullmatch(r"[1-9][0-9]*", expiry):
             expiry += "d"
         uid = f"{name} ({comment}) <{email}>" if comment else f"{name} <{email}>"
         return self._run([
-            "key", "generate", "--own-key", "--userid", uid, "--cipher-suite", suites[preset],
-            "--profile", "rfc4880", "--expiration", "never" if expiry == "0" else expiry,
+            "key", "generate", "--own-key", "--userid", uid, "--cipher-suite", suite,
+            "--profile", profile, *algorithm, "--expiration", "never" if expiry == "0" else expiry,
         ], password=passphrase)
 
     def set_link(self, fingerprint, user_id, trusted):

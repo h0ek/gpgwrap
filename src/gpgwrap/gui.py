@@ -237,9 +237,10 @@ class MainWindow(QMainWindow):
             directory = profile.home or "GnuPG default (respects GNUPGHOME)"
             if self.gpg is not None:
                 notice = "\n".join(filter(None, (notice, *self.gpg.unavailable.values())))
+            pq_status = f"\n\n{self.gpg.pq_status}" if self.gpg is not None else ""
             self.profile_details.setText(
                 f"{profile.label}\n{profile.version or profile.backend}\n"
-                f"Executable: {profile.binary}\nKey directory: {directory}"
+                f"Executable: {profile.binary}\nKey directory: {directory}{pq_status}"
             )
         else:
             notice = notice or "The saved profile is missing. Select a profile to continue."

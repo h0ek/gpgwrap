@@ -105,3 +105,32 @@ def test_sq_mixed_signature_summary_fails_closed(tmp_path):
     assert result.signature_warning
     assert "Bad or unverified signatures: 1" in result.summary
     assert result.signatures == []
+
+
+@pytest.mark.parametrize("preset, signing_algorithm", [
+    ("ML-KEM-768 + X25519 (encryption)", "EdDSA"),
+    ("ML-KEM-768 + X25519 and ML-DSA-65 + Ed25519", "ML-DSA"),
+])
+def test_sq_rfc9980_encrypt_and_sign(sq_factory, tmp_path, preset, signing_algorithm):
+    sender = sq_factory("sender")
+    receiver = sq_factory("receiver")
+    key = generate(receiver, "Receiver", preset)
+    fpr = key.fingerprint
+    key_file = tmp_path / "rfc9980.asc"
+    assert receiver.export_public_key_to_file(fpr, str(key_file)).ok
+    assert sender.import_key_file(str(key_file)).ok
+    assert fpr in {cert.fingerprint for cert in sender.list_public_keys()}
+    message = "  RFC 9980\n\n"
+    ciphertext = sender.encrypt_text(message, [fpr])
+    assert ciphertext.ok, ciphertext.stderr
+    packets = sender._run(["packet", "dump"], ciphertext.stdout.encode()).stdout
+    assert "ML-KEM-768+X25519" in packets
+    plaintext = receiver.decrypt_text(ciphertext.stdout)
+    assert plaintext.decryption_ok and plaintext.stdout == message
+    signature = receiver.detach_sign_text(message, fpr)
+    assert signature.ok, signature.stderr
+    packets = sender._run(["packet", "dump"], signature.stdout.encode()).stdout
+    assert signing_algorithm in packets
+    assert sender.set_link(fpr, key.primary_uid, True).ok
+    assert sender.verify_detached_signature(message, signature.stdout).ok
+    assert not sender.verify_detached_signature(message + "!", signature.stdout).ok

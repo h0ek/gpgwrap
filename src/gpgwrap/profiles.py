@@ -63,7 +63,13 @@ def detect_cli(executable: str) -> tuple[str, str]:
         version = _version_command(executable, "version")
         first = version.splitlines()[0] if version else ""
         if re.fullmatch(r"sq 1\.5\.[1-9][0-9]*", first):
-            return "sq", first
+            provider = next(
+                (line.removeprefix("with cryptographic backend ")
+                 for line in version.splitlines()
+                 if line.startswith("with cryptographic backend ")),
+                "",
+            )
+            return "sq", f"{first} ({provider})" if provider else first
         if first.startswith("sq "):
             raise ValueError("This release requires sq 1.5.1 or a later 1.5.x patch release.")
     raise ValueError("This executable did not identify itself as a supported OpenPGP CLI.")

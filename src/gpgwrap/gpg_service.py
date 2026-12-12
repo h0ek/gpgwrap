@@ -24,6 +24,15 @@ class GPGService:
         self.gpg_binary = profile.binary if profile else gpg_binary
         self.runner = runner
 
+    @property
+    def pq_status(self) -> str:
+        if re.search(r"\) 2\.5\.", self.profile.version):
+            return (
+                "Experimental GnuPG 2.5 PQ key modes are available in the CLI. "
+                "The tested PQ requirement can still add a classical additional decryption subkey."
+            )
+        return "RFC 9980 key presets and an all-recipient PQ requirement are unavailable on this profile."
+
     def _profile_arguments(self) -> list[str]:
         if self.profile.home is None:
             return []
