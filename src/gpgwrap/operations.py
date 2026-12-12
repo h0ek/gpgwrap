@@ -37,11 +37,11 @@ class ProcessWorker(QThread):
 class OperationDialog(QDialog):
     def __init__(self, command: list[str], data: bytes | None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("GPG operation")
+        self.setWindowTitle("OpenPGP operation")
         self.setWindowModality(Qt.ApplicationModal)
         self.setMinimumWidth(340)
         layout = QVBoxLayout(self)
-        self.label = QLabel("GPG is working. Complete any pinentry prompt to continue.")
+        self.label = QLabel("The OpenPGP CLI is working. Complete any password prompt to continue.")
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
         progress = QProgressBar()
@@ -55,7 +55,7 @@ class OperationDialog(QDialog):
 
     def reject(self) -> None:
         self.worker.cancelled.set()
-        self.label.setText("Cancelling the GPG operation...")
+        self.label.setText("Cancelling the OpenPGP operation...")
         self.cancel_button.setEnabled(False)
 
     def closeEvent(self, event) -> None:

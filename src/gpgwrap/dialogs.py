@@ -279,8 +279,10 @@ class TrustKeyDialog(QDialog):
         return str(value) if value else ""
 
 class ManageKeysDialog(QDialog):
-    def __init__(self, gpg: GPGService, parent=None) -> None:
+    def __init__(self, gpg: GPGService, parent=None, *, embedded: bool = False) -> None:
         super().__init__(parent)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         self.gpg = gpg
         self.public_keys: List[GPGKey] = []
         self.secret_fingerprints: set[str] = set()

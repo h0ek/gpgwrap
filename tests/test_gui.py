@@ -3,7 +3,7 @@ import sys
 import time
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from gpgwrap.dialogs import RecipientPickerDialog
@@ -17,10 +17,9 @@ from conftest import FIXTURES
 
 
 @pytest.fixture
-def window(app, monkeypatch):
-    monkeypatch.setattr(MainWindow, "refresh_keys", lambda self: None)
-    monkeypatch.setattr(GPGService, "check_gpg_available", lambda self: True)
-    instance = MainWindow()
+def window(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(MainWindow, "refresh_keys", lambda self, **kwargs: None)
+    instance = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
     yield instance
     instance.close()
     instance.deleteLater()
@@ -219,3 +218,51 @@ def test_actual_window_flags(window, monkeypatch, desktop, preference, frameless
     monkeypatch.setenv("GPGWRAP_DECORATIONS", preference)
     apply_window_style(window)
     assert bool(window.windowFlags() & Qt.FramelessWindowHint) is frameless
+
+
+def test_profile_switch_resets_keys_and_keeps_tabs(window, tmp_path, monkeypatch):
+    from gpgwrap.profiles import BackendProfile
+
+    custom = BackendProfile("other", "Other", "gnupg", "/test/gpg", "old", str(tmp_path))
+    window.profiles.append(custom)
+    window.text_recipient_ids = ["old"]
+    window.file_recipient_ids = ["old"]
+    window.text_signer_combo.addItem("Old", "old")
+    window.sign_and_encrypt_check.setChecked(True)
+    refreshed = []
+    monkeypatch.setattr("gpgwrap.gui.detect_cli", lambda binary: ("gnupg", "new"))
+    monkeypatch.setattr(window, "refresh_keys", lambda **options: refreshed.append(options))
+    window._populate_profiles(custom.id)
+    assert window.gpg.profile.id == custom.id
+    assert window.gpg.profile.version == "new"
+    assert window.text_recipient_ids == window.file_recipient_ids == []
+    assert window.text_signer_combo.currentIndex() == -1
+    assert not window.sign_and_encrypt_check.isChecked()
+    assert refreshed == [{"reset_signers": True}]
+    assert [window.tabs.tabText(i) for i in range(4)] == [
+        "Encrypt / Decrypt", "Sign / Verify", "Keys", "Settings",
+    ]
+    window.tabs.setCurrentIndex(1)
+    assert window.current_text_action == "sign"
+    window.file_mode_btn.setChecked(True)
+    assert window.current_mode == "file"
+    assert window.current_file_action == "sign"
+    window.tabs.setCurrentIndex(0)
+    assert window.current_file_action == "encrypt"
+
+
+def test_active_operation_keeps_its_original_service(window, monkeypatch):
+    class Service:
+        def decrypt_text(self, text):
+            window.gpg = object()
+            return GPGResult(True, "original profile", "", 0, decryption_ok=True)
+
+        def describe_decrypt_result(self, result):
+            return "original description"
+
+    window.gpg = Service()
+    window.text_decrypt_btn.setChecked(True)
+    window.text_editor.setPlainText("ciphertext")
+    window.run_text_action()
+    assert window.text_editor.toPlainText() == "original profile"
+    assert "original description" in window.text_status_label.text()

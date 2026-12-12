@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 from importlib.resources import files
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QSizePolicy,
     QStatusBar,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -36,15 +38,21 @@ from .gpg_service import GPGService
 from .models import GPGKey, GPGResult
 from .operations import run_process_dialog
 from .output_dialog import confirm_output
+from .profiles import detect_cli
+from .profile_settings import ProfileDialog, ProfileSettings
 from .window_style import apply_window_style
 from .title_bar import TitleBar
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, settings=None) -> None:
         super().__init__()
 
-        self.gpg = GPGService(runner=lambda command, data: run_process_dialog(self, command, data))
+        self.profile_store = ProfileSettings(settings)
+        self.profiles = self.profile_store.load()
+        self.gpg = None
+        self.keys_panel = None
+        self.previous_tab = 0
         self.public_keys: List[GPGKey] = []
         self.secret_keys: List[GPGKey] = []
         self.text_recipient_ids: List[str] = []
@@ -65,13 +73,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_menu()
         self._build_shortcuts()
-        self.refresh_keys()
-
-        if not self.gpg.check_gpg_available():
-            self._show_error(
-                "GPG not found",
-                "Could not find 'gpg' in PATH. Install GnuPG first.",
-            )
+        active = self.profile_store.settings.value("activeProfile", "system", type=str)
+        self._populate_profiles(active)
 
     def _load_icon(self) -> None:
         try:
@@ -134,23 +137,199 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
 
-        root.addLayout(self._build_mode_row())
+        profile_row = QHBoxLayout()
+        profile_row.addWidget(QLabel("Profile"))
+        self.profile_combo = QComboBox()
+        profile_row.addWidget(self.profile_combo, 1)
+        root.addLayout(profile_row)
+        self.profile_notice = QLabel()
+        self.profile_notice.setTextFormat(Qt.PlainText)
+        self.profile_notice.setWordWrap(True)
+        root.addWidget(self.profile_notice)
+
+        self.tabs = QTabWidget()
+        self.crypto_pages = [QWidget(), QWidget()]
+        for page, title in zip(self.crypto_pages, ("Encrypt / Decrypt", "Sign / Verify")):
+            QVBoxLayout(page).setContentsMargins(0, 0, 0, 0)
+            self.tabs.addTab(page, title)
+        self.keys_page = QWidget()
+        QVBoxLayout(self.keys_page).setContentsMargins(0, 0, 0, 0)
+        self.tabs.addTab(self.keys_page, "Keys")
+        self.tabs.addTab(self._build_settings_page(), "Settings")
+        root.addWidget(self.tabs, 1)
+
+        self.operation_panel = QWidget()
+        operations = QVBoxLayout(self.operation_panel)
+        operations.addLayout(self._build_mode_row())
 
         self.mode_stack = QStackedWidget()
         self.text_mode_widget = self._build_text_section()
         self.file_mode_widget = self._build_file_section()
-
         self.mode_stack.addWidget(self.text_mode_widget)
         self.mode_stack.addWidget(self.file_mode_widget)
 
-        root.addWidget(self.mode_stack, 1)
-        root.addWidget(self._build_log_section())
+        operations.addWidget(self.mode_stack, 1)
+        operations.addWidget(self._build_log_section())
+        self.crypto_pages[0].layout().addWidget(self.operation_panel)
+        self.tabs.currentChanged.connect(self._select_tab)
+        self.profile_combo.currentIndexChanged.connect(self._switch_profile)
 
         self._apply_mode_visibility()
         self._apply_text_action_ui()
         self._apply_file_action_ui()
         self._update_text_recipient_label()
         self._update_file_recipient_label()
+
+    def _build_settings_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.profile_details = QLabel()
+        self.profile_details.setTextFormat(Qt.PlainText)
+        self.profile_details.setWordWrap(True)
+        self.profile_details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(self.profile_details)
+        row = QHBoxLayout()
+        add = QPushButton("Add profile")
+        self.edit_profile_button = QPushButton("Edit profile")
+        self.remove_profile_button = QPushButton("Remove profile")
+        for button, callback in (
+            (add, lambda: self._edit_profile(False)),
+            (self.edit_profile_button, lambda: self._edit_profile(True)),
+            (self.remove_profile_button, self._remove_profile),
+        ):
+            row.addWidget(button)
+            button.clicked.connect(callback)
+        layout.addLayout(row)
+        layout.addStretch()
+        return page
+
+    def _populate_profiles(self, selected: str) -> None:
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        for profile in self.profiles:
+            self.profile_combo.addItem(profile.label, profile.id)
+        index = self.profile_combo.findData(selected)
+        self.profile_combo.setCurrentIndex(index)
+        self.profile_combo.blockSignals(False)
+        self._switch_profile(index)
+
+    def _switch_profile(self, index: int) -> None:
+        profile = self.profiles[index] if index >= 0 else None
+        editable = profile is not None and profile.id != "system"
+        self.edit_profile_button.setEnabled(editable)
+        self.remove_profile_button.setEnabled(editable)
+        self.gpg = None
+        notice = self.profile_store.warning
+        if profile is not None:
+            try:
+                backend, version = detect_cli(profile.binary)
+                if backend != profile.backend:
+                    raise ValueError(
+                        f"The CLI identifies as {backend}. Edit this profile to select it explicitly."
+                    )
+                profile = replace(profile, version=version)
+                self.gpg = self._service_for(profile)
+            except ValueError as error:
+                notice = str(error)
+            self.profile_store.settings.setValue("activeProfile", profile.id)
+            directory = profile.home or "GnuPG default (respects GNUPGHOME)"
+            self.profile_details.setText(
+                f"{profile.label}\n{profile.version or profile.backend}\n"
+                f"Executable: {profile.binary}\nKey directory: {directory}"
+            )
+        else:
+            notice = notice or "The saved profile is missing. Select a profile to continue."
+            self.profile_details.clear()
+
+        self.operation_panel.setEnabled(self.gpg is not None)
+        self.public_keys = []
+        self.secret_keys = []
+        self.text_recipient_ids = []
+        self.file_recipient_ids = []
+        self.sign_and_encrypt_check.setChecked(False)
+        self.file_sign_and_encrypt_check.setChecked(False)
+        for combo in self._signer_combos():
+            combo.clear()
+        self._discard_keys_panel()
+        self.profile_notice.setText(notice)
+        self.profile_notice.setVisible(bool(notice))
+        self._apply_capabilities()
+        self.refresh_keys(reset_signers=True)
+        if self.tabs.currentIndex() == 2:
+            self._show_keys_panel()
+
+    def _service_for(self, profile):
+        return GPGService(
+            runner=lambda command, data: run_process_dialog(self, command, data),
+            profile=profile,
+        )
+
+    def _apply_capabilities(self) -> None:
+        self._apply_tab_actions(self.tabs.currentIndex())
+
+    def _edit_profile(self, edit: bool) -> None:
+        index = self.profile_combo.currentIndex()
+        if edit and index <= 0:
+            return
+        dialog = ProfileDialog(self.profiles[index] if edit else None, self)
+        if not dialog.exec():
+            return
+        profiles = list(self.profiles)
+        if edit:
+            profiles[index] = dialog.profile
+        else:
+            profiles.append(dialog.profile)
+        self._save_profiles(profiles, dialog.profile.id)
+
+    def _remove_profile(self) -> None:
+        index = self.profile_combo.currentIndex()
+        if index <= 0:
+            return
+        if QMessageBox.question(
+            self, "Remove profile",
+            f"Remove the profile {self.profiles[index].label!r} from GPGWrap settings?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes:
+            self._save_profiles(self.profiles[:index] + self.profiles[index + 1:], "system")
+
+    def _save_profiles(self, profiles, selected: str) -> None:
+        if self.profile_store.save(profiles):
+            self.profiles = profiles
+            self._populate_profiles(selected)
+        else:
+            self._show_error("Settings error", self.profile_store.warning or "Could not save profiles.")
+
+    def _select_tab(self, index: int) -> None:
+        if self.previous_tab == 2:
+            self.refresh_keys()
+        self.previous_tab = index
+        if index == 2:
+            self._show_keys_panel()
+        if index in (0, 1):
+            self.crypto_pages[index].layout().addWidget(self.operation_panel)
+            self.operation_panel.show()
+            self._apply_tab_actions(index)
+
+    def _apply_tab_actions(self, index: int) -> None:
+        if index not in (0, 1):
+            return
+        actions = ("encrypt", "decrypt") if index == 0 else ("sign", "verify")
+        for mode in ("text", "file"):
+            for action in ("encrypt", "decrypt", "sign", "verify"):
+                getattr(self, f"{mode}_{action}_btn").setVisible(action in actions)
+            if getattr(self, f"current_{mode}_action") not in actions:
+                getattr(self, f"{mode}_{actions[0]}_btn").setChecked(True)
+
+    def _discard_keys_panel(self) -> None:
+        if self.keys_panel is not None:
+            self.keys_panel.hide()
+            self.keys_panel.deleteLater()
+            self.keys_panel = None
+
+    def _show_keys_panel(self) -> None:
+        if self.gpg is not None and self.keys_panel is None:
+            self.keys_panel = ManageKeysDialog(self.gpg, self.keys_page, embedded=True)
+            self.keys_page.layout().addWidget(self.keys_panel)
 
     def _build_mode_row(self) -> QHBoxLayout:
         layout = QHBoxLayout()
@@ -488,6 +667,9 @@ class MainWindow(QMainWindow):
             self.mode_stack.setCurrentWidget(self.file_mode_widget)
 
     def _run_shortcut_action(self, action: str) -> None:
+        if self.gpg is None:
+            return
+        self.tabs.setCurrentIndex(0)
         if self.current_mode == "text":
             if action == "encrypt":
                 self.text_encrypt_btn.setChecked(True)
@@ -743,7 +925,13 @@ class MainWindow(QMainWindow):
         value = self.file_signer_combo.currentData()
         return str(value) if value else None
 
-    def _populate_secret_key_combos(self) -> None:
+    def _signer_combos(self):
+        return (
+            self.encrypt_signer_combo, self.text_signer_combo,
+            self.file_encrypt_signer_combo, self.file_signer_combo,
+        )
+
+    def _populate_secret_key_combos(self, reset: bool) -> None:
         current_encrypt = self.encrypt_signer_combo.currentData()
         current_text_sign = self.text_signer_combo.currentData()
         current_file_encrypt = self.file_encrypt_signer_combo.currentData()
@@ -767,16 +955,24 @@ class MainWindow(QMainWindow):
             (self.file_encrypt_signer_combo, current_file_encrypt),
             (self.file_signer_combo, current_file_sign),
         ]:
-            if current_value is not None:
+            if reset:
+                combo.setCurrentIndex(-1)
+            elif current_value is not None:
                 idx = combo.findData(current_value)
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
 
-    def refresh_keys(self) -> None:
-        self.public_keys = self.gpg.list_public_keys()
-        self.secret_keys = self.gpg.list_secret_keys()
+    def refresh_keys(self, *, reset_signers: bool = False) -> None:
+        gpg = self.gpg
+        if gpg is not None:
+            public_keys = gpg.list_public_keys()
+            secret_keys = gpg.list_secret_keys()
+            if self.gpg is not gpg:
+                return
+            self.public_keys = public_keys
+            self.secret_keys = secret_keys
 
-        self._populate_secret_key_combos()
+        self._populate_secret_key_combos(reset_signers)
         self._update_text_recipient_label()
         self._update_file_recipient_label()
 
@@ -786,9 +982,8 @@ class MainWindow(QMainWindow):
         )
 
     def open_manage_keys(self) -> None:
-        dialog = ManageKeysDialog(self.gpg, self)
-        dialog.exec()
-        self.refresh_keys()
+        if self.gpg is not None:
+            self.tabs.setCurrentIndex(2)
 
     def open_about(self) -> None:
         dialog = AboutDialog(self)
@@ -833,6 +1028,9 @@ class MainWindow(QMainWindow):
             self.file_signature_edit.setText(path)
 
     def run_text_action(self) -> None:
+        gpg = self.gpg
+        if gpg is None:
+            return
         action = self.current_text_action
 
         if action == "encrypt":
@@ -857,13 +1055,13 @@ class MainWindow(QMainWindow):
                     )
                     return
 
-            result = self.gpg.encrypt_text(text, recipients, sign_with=signer)
+            result = gpg.encrypt_text(text, recipients, sign_with=signer)
             self._append_log("Encrypt text", result)
 
             if result.ok:
                 self.text_editor.setPlainText(result.stdout)
                 self.text_status_label.setText(
-                    f"Status: {self.gpg.describe_encrypt_result(result)}"
+                    f"Status: {gpg.describe_encrypt_result(result)}"
                 )
             else:
                 msg = self._friendly_error(result, "Encryption failed.")
@@ -876,17 +1074,17 @@ class MainWindow(QMainWindow):
                 self._show_error("Missing text", "Paste encrypted armored text first.")
                 return
 
-            result = self.gpg.decrypt_text(text)
+            result = gpg.decrypt_text(text)
             self._append_log("Decrypt text", result)
 
             if result.ok or result.decryption_ok:
                 self.text_editor.setPlainText(result.stdout)
-                summary = self.gpg.describe_decrypt_result(result)
+                summary = gpg.describe_decrypt_result(result)
                 self.text_status_label.setText(f"Status: {summary}")
                 if not result.ok:
                     QMessageBox.warning(self, "Decrypted with signature warnings", summary)
             else:
-                msg = self.gpg.describe_decrypt_result(result)
+                msg = gpg.describe_decrypt_result(result)
                 self.text_status_label.setText(f"Status: {msg}")
                 self._show_error("Decrypt failed", msg)
 
@@ -905,16 +1103,16 @@ class MainWindow(QMainWindow):
 
             detached = self.text_sign_mode_combo.currentIndex() == 1
             result = (
-                self.gpg.detach_sign_text(text, signer)
+                gpg.detach_sign_text(text, signer)
                 if detached
-                else self.gpg.clearsign_text(text, signer)
+                else gpg.clearsign_text(text, signer)
             )
             self._append_log("Sign text", result)
 
             if result.ok:
                 self.text_editor.setPlainText(result.stdout)
                 self.text_status_label.setText(
-                    f"Status: {self.gpg.describe_sign_result(result)}"
+                    f"Status: {gpg.describe_sign_result(result)}"
                 )
             else:
                 msg = self._friendly_error(result, "Signing failed.")
@@ -929,7 +1127,7 @@ class MainWindow(QMainWindow):
                         "Missing text", "Paste clear-signed message first."
                     )
                     return
-                result = self.gpg.verify_clearsigned_text(signed_text)
+                result = gpg.verify_clearsigned_text(signed_text)
             else:
                 text = self.text_editor.toPlainText()
                 signature = self.text_signature_input.toPlainText()
@@ -941,11 +1139,11 @@ class MainWindow(QMainWindow):
                         "Missing detached signature", "Paste detached signature first."
                     )
                     return
-                result = self.gpg.verify_detached_signature(text, signature)
+                result = gpg.verify_detached_signature(text, signature)
 
             self._append_log("Verify text", result)
 
-            summary = self.gpg.describe_verify_result(result)
+            summary = gpg.describe_verify_result(result)
             if result.ok:
                 self.text_status_label.setText(f"Status: {summary}")
                 self._show_info("Verification result", summary)
@@ -955,6 +1153,9 @@ class MainWindow(QMainWindow):
                 self._show_error("Verification failed", msg)
 
     def run_file_action(self) -> None:
+        gpg = self.gpg
+        if gpg is None:
+            return
         action = self.current_file_action
 
         input_file = self.file_input_edit.text().strip()
@@ -988,7 +1189,7 @@ class MainWindow(QMainWindow):
             overwrite = confirm_output(self, output_file, input_file)
             if overwrite is None:
                 return
-            result = self.gpg.encrypt_file(
+            result = gpg.encrypt_file(
                 input_file,
                 output_file,
                 recipients,
@@ -1000,7 +1201,7 @@ class MainWindow(QMainWindow):
 
             if result.ok:
                 self.file_status_label.setText(
-                    f"Status: {self.gpg.describe_encrypt_result(result)}"
+                    f"Status: {gpg.describe_encrypt_result(result)}"
                 )
             else:
                 msg = self._friendly_error(result, "File encryption failed.")
@@ -1016,16 +1217,16 @@ class MainWindow(QMainWindow):
             overwrite = confirm_output(self, output_file, input_file)
             if overwrite is None:
                 return
-            result = self.gpg.decrypt_file(input_file, output_file, overwrite=overwrite)
+            result = gpg.decrypt_file(input_file, output_file, overwrite=overwrite)
             self._append_log("Decrypt file", result)
 
             if result.ok or result.decryption_ok:
-                summary = self.gpg.describe_decrypt_result(result)
+                summary = gpg.describe_decrypt_result(result)
                 self.file_status_label.setText(f"Status: {summary}")
                 if not result.ok:
                     QMessageBox.warning(self, "Decrypted with signature warnings", summary)
             else:
-                msg = self.gpg.describe_decrypt_result(result)
+                msg = gpg.describe_decrypt_result(result)
                 self.file_status_label.setText(f"Status: {msg}")
                 self._show_error("File decrypt failed", msg)
 
@@ -1045,7 +1246,7 @@ class MainWindow(QMainWindow):
             overwrite = confirm_output(self, output_file, input_file)
             if overwrite is None:
                 return
-            result = self.gpg.sign_file(
+            result = gpg.sign_file(
                 input_file,
                 output_file,
                 signer,
@@ -1057,7 +1258,7 @@ class MainWindow(QMainWindow):
 
             if result.ok:
                 self.file_status_label.setText(
-                    f"Status: {self.gpg.describe_sign_result(result)}"
+                    f"Status: {gpg.describe_sign_result(result)}"
                 )
             else:
                 msg = self._friendly_error(result, "File signing failed.")
@@ -1072,10 +1273,10 @@ class MainWindow(QMainWindow):
                 )
                 return
 
-            result = self.gpg.verify_file_signature(input_file, signature_file)
+            result = gpg.verify_file_signature(input_file, signature_file)
             self._append_log("Verify file", result)
 
-            summary = self.gpg.describe_verify_result(result)
+            summary = gpg.describe_verify_result(result)
             if result.ok:
                 self.file_status_label.setText(f"Status: {summary}")
                 self._show_info("Verification result", summary)
