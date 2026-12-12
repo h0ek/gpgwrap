@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import List, Optional
@@ -23,6 +24,7 @@ class GPGService:
         self.profile = profile or BackendProfile.system()
         self.gpg_binary = profile.binary if profile else gpg_binary
         self.runner = runner
+        self._process_all_signatures: bool | None = None
 
     @property
     def pq_status(self) -> str:
@@ -38,6 +40,22 @@ class GPGService:
             return []
         Path(self.profile.home).mkdir(mode=0o700, parents=True, exist_ok=True)
         return ["--homedir", self.profile.home]
+
+    def _verification_options(self) -> list[str]:
+        if self.profile.backend != "gnupg" or not self.profile.version:
+            return []
+        if self._process_all_signatures is None:
+            try:
+                probe = subprocess.run(
+                    [self.gpg_binary, "--dump-options"], stdin=subprocess.DEVNULL,
+                    capture_output=True, timeout=5,
+                )
+                self._process_all_signatures = (
+                    probe.returncode == 0 and b"--proc-all-sigs" in probe.stdout.splitlines()
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self._process_all_signatures = False
+        return ["--proc-all-sigs"] if self._process_all_signatures else []
 
     def check_gpg_available(self) -> bool:
         return shutil.which(self.gpg_binary) is not None
@@ -57,7 +75,9 @@ class GPGService:
     def _failure(self, message: str, returncode: int = 1) -> GPGResult:
         return GPGResult(False, "", "", returncode, error=message)
 
-    def _run_text(self, args: List[str], input_text: Optional[str] = None) -> GPGResult:
+    def _run_text(
+        self, args: List[str], input_text: Optional[str] = None, *, decode_stdout: bool = True,
+    ) -> GPGResult:
         try:
             command = [
                 self.gpg_binary,
@@ -85,7 +105,7 @@ class GPGService:
             result.error = "Operation cancelled."
             return result
         try:
-            result.stdout = completed.stdout.decode("utf-8")
+            result.stdout = completed.stdout.decode("utf-8") if decode_stdout else ""
         except UnicodeDecodeError:
             result.ok = False
             result.error = "Output is not valid UTF-8 text. Use File mode to preserve the original bytes."
@@ -314,7 +334,7 @@ class GPGService:
         return self._run_text(args, input_text=text)
 
     def decrypt_text(self, text: str) -> GPGResult:
-        result = self._run_text(["--decrypt"], input_text=text)
+        result = self._run_text([*self._verification_options(), "--decrypt"], input_text=text)
         return self._assess_decryption(result)
 
     def clearsign_text(self, text: str, signer: str) -> GPGResult:
@@ -333,7 +353,9 @@ class GPGService:
         return self._verify(["--verify"], signed_text)
 
     def _verify(self, args: List[str], text: str | None = None) -> GPGResult:
-        result = self._run_text(args, input_text=text)
+        result = self._run_text(
+            [*self._verification_options(), *args], input_text=text, decode_stdout=False,
+        )
         if not result.signatures:
             result.ok = False
         return result
@@ -377,7 +399,7 @@ class GPGService:
         self, input_file: str, output_file: str, overwrite: bool = False
     ) -> GPGResult:
         return self._write_file(
-            ["--decrypt"], output_file, input_file, overwrite, decrypt=True
+            [*self._verification_options(), "--decrypt"], output_file, input_file, overwrite, decrypt=True
         )
 
     def sign_file(
@@ -401,8 +423,15 @@ class GPGService:
 
         return self._write_file(args, output_file, input_file, overwrite)
 
-    def verify_file_signature(self, file_path: str, signature_path: str) -> GPGResult:
-        return self._verify(["--verify", "--", signature_path, file_path])
+    def verify_file_signature(self, file_path: str, signature_path: str | None = None) -> GPGResult:
+        if signature_path is not None:
+            return self._verify(["--verify", "--", signature_path, file_path])
+        try:
+            with tempfile.TemporaryDirectory(prefix="gpgwrap-verify-") as directory:
+                temp = str(Path(directory) / "message")
+                return self._verify(["--output", temp, "--verify", "--", file_path])
+        except OSError as error:
+            return self._failure(f"Could not prepare verification: {error}")
 
     def import_key_text(self, armored_text: str) -> GPGResult:
         return self._run_text(["--import"], input_text=armored_text)

@@ -1,12 +1,18 @@
 # GPGWrap
 
-GPGWrap is a lightweight Linux desktop GUI for common OpenPGP tasks using the system `gpg` binary.
+GPGWrap is a lightweight Linux desktop GUI for common OpenPGP tasks using GnuPG or Sequoia command-line tools.
 
 It provides a simple interface for encrypting, decrypting, signing, and verifying text or files, plus basic key management and key generation.
 
 ![GPGWrap screenshot](https://raw.githubusercontent.com/h0ek/gpgwrap/main/screenshot.webp)
 
 ## Features
+
+The **Encrypt / Decrypt**, **Sign / Verify**, **Keys**, and **Settings** tabs
+share a profile selector. Encrypt, decrypt, sign, and verify in Text or File mode.
+Add profiles in Settings by choosing a label, CLI executable, and key directory.
+Operations use the profile selected when they start. Switching profiles reloads
+keys and clears recipients and signing keys.
 
 ### Text mode
 - Encrypt text
@@ -19,20 +25,20 @@ It provides a simple interface for encrypting, decrypting, signing, and verifyin
 - Encrypt files
 - Decrypt files
 - Sign files
-- Verify file signatures
+- Verify detached signatures or inline-signed files
 
 ### Key management
 - Import keys from file
 - Import armored keys directly from clipboard
 - Export public keys
 - Copy public key to clipboard
-- Delete keys
-- Generate new keys
-- Sign public keys (local or exportable) after fingerprint verification
-- Set ownertrust independently of key signing
+- Generate passphrase-protected keys
+- GnuPG: delete keys, certify keys locally or for export, and set ownertrust independently
+- Sequoia `sq`: import public certificates and secret keys, and add or retract local trust links
+- Chameleon: set ownertrust. Key certification and deletion are unavailable.
 
 ### Operation controls
-- Responsive GPG operations with a cancel button
+- Responsive CLI operations with a cancel button
 - Confirmation before replacing existing output files
 - Main-window title bar: title and Close on Sway/Hyprland; standard decorations with Minimize, Maximize and Close requested on other desktops
 
@@ -40,9 +46,25 @@ It provides a simple interface for encrypting, decrypting, signing, and verifyin
 
 - Linux desktop environment
 - Python 3.10+
-- `gpg`
-- `gpg-agent`
-- `pinentry`
+- PySide6 (installed with GPGWrap) and the system libraries required by Qt
+- GnuPG `gpg`, `gpg-agent` and desktop `pinentry` for GnuPG profiles. Tested with
+  Fedora GnuPG 2.4.9 and standalone upstream GnuPG 2.5.25. The System gpg
+  profile keeps GnuPG's default key directory, including `GNUPGHOME`.
+- Sequoia `sq` 1.5.1 or later in the 1.5 series for Sequoia profiles. Select a
+  Sequoia home directory. GPGWrap prompts for passphrases in the GUI.
+- Optional Sequoia Chameleon 0.13.2 or later in the 0.13 series for a separate
+  Chameleon profile. Select `gpg-sq` or its `gpg` alias and a dedicated directory
+  without a legacy `secring.gpg`. Chameleon uses GnuPG's `gpg-agent` and stores
+  public certificate imports in its `pubring.cert.d` overlay.
+
+### Post-quantum keys
+
+Sequoia profiles using OpenSSL 3.5 or later offer RFC 9980 presets for hybrid
+ML-KEM-768 + X25519 encryption, with a choice of classical or hybrid
+ML-DSA-65 + Ed25519 signatures. Use the regular presets for classical key
+exchange across backends. RFC 9980 interoperability with GnuPG 2.5 and
+an all-recipient post-quantum encryption requirement are unavailable in this
+release.
 
 ## Install with pipx
 
@@ -75,14 +97,17 @@ gpgwrap-install-desktop
 After that, GPGWrap should appear in your application menu.
 
 ## Notes
-- GPGWrap uses the system GnuPG installation.
-- Your keys remain managed by your local GPG setup.
-- The application is intended for desktop Linux use.
+- The selected CLI manages keys, performs cryptographic operations and assesses trust.
+- Use distinct directories when testing or running different CLI installations.
 - Decryption and signature verification are reported separately. Successfully decrypted content can be shown or saved with an explicit signature warning; failed integrity checks discard the output.
-- Text mode uses UTF-8 and preserves leading/trailing whitespace. Use File mode for binary data or byte-exact file signatures.
+- Text mode uses UTF-8. Whole messages pasted into the editor and untouched
+  CLI output keep their original text. Editing can normalize paragraph breaks.
+  Use File mode for binary data or byte-exact file signatures.
+- Sequoia returns aggregate signature results. GnuPG profiles can show individual
+  signatures and the signer trust reported by the CLI.
 - Output files are written through a private temporary file. The input file and its links cannot be used as output, and existing output files are only replaced after a successful operation.
-- Message contents are excluded from the GPG log. Clear fields also clears the log.
-- Cancellation stops GPG; keyring changes already made are retained.
+- Message contents are excluded from the operation log. Clear fields also clears the log.
+- Cancellation stops the CLI process; keyring changes already made are retained.
 - Set `GPGWRAP_DECORATIONS=on` to use the system title bar with all window controls, or `GPGWRAP_DECORATIONS=off` to hide the title bar. System title bars follow the desktop theme and window-manager rules.
 
 ## Upgrade

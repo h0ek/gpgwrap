@@ -16,6 +16,12 @@ class ChameleonService(GPGService):
             raise ValueError("Choose a Chameleon directory without a legacy secring.gpg to avoid CLI migration.")
         return super()._profile_arguments()
 
+    def _assess_decryption(self, result):
+        tags = self._status_tags(result)
+        if "DECRYPTION_OKAY" in tags and "DECRYPTION_INFO" not in tags:
+            result.error = "Chameleon did not report encryption. Use Verify for signed-only data."
+        return super()._assess_decryption(result)
+
     def sign_public_key(self, target_fingerprint, signer, local_only=True):
         return self._failure(self.unavailable["certify"])
 

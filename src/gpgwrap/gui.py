@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from .chameleon_service import ChameleonService
 from .dialogs import AboutDialog, ManageKeysDialog, RecipientPickerDialog
 from .gpg_service import GPGService
+from .message_editor import MessageEditor
 from .models import GPGKey, GPGResult
 from .operations import run_process_dialog
 from .output_dialog import confirm_output
@@ -605,10 +606,21 @@ class MainWindow(QMainWindow):
         self.file_output_edit.setPlaceholderText("Select output file...")
         self.file_output_browse_btn = QPushButton("Browse")
         self.file_output_browse_btn.clicked.connect(self.pick_output_file)
-        output_row.addWidget(QLabel("Output file:"))
+        self.file_output_label = QLabel("Output file")
+        output_row.addWidget(self.file_output_label)
         output_row.addWidget(self.file_output_edit)
         output_row.addWidget(self.file_output_browse_btn)
         paths_layout.addLayout(output_row)
+
+        verification_row = QHBoxLayout()
+        self.file_verify_mode_label = QLabel("Signature type")
+        self.file_verify_mode = QComboBox()
+        self.file_verify_mode.addItems(("Detached signature", "Inline signed file"))
+        self.file_verify_mode.currentIndexChanged.connect(self._apply_file_action_ui)
+        verification_row.addWidget(self.file_verify_mode_label)
+        verification_row.addWidget(self.file_verify_mode)
+        verification_row.addStretch(1)
+        paths_layout.addLayout(verification_row)
 
         self.file_signature_row = QHBoxLayout()
         self.file_signature_edit = QLineEdit()
@@ -640,7 +652,7 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_log_section(self) -> QGroupBox:
-        box = QGroupBox("GPG Log")
+        box = QGroupBox("OpenPGP log")
         layout = QVBoxLayout(box)
 
         self.log_toggle_btn = QToolButton()
@@ -670,7 +682,7 @@ class MainWindow(QMainWindow):
     def _make_plain(
         self, placeholder: str = "", readonly: bool = False
     ) -> QPlainTextEdit:
-        widget = QPlainTextEdit()
+        widget = QPlainTextEdit() if readonly else MessageEditor()
         widget.setPlaceholderText(placeholder)
         widget.setReadOnly(readonly)
         widget.setLineWrapMode(QPlainTextEdit.WidgetWidth)
@@ -790,13 +802,19 @@ class MainWindow(QMainWindow):
         self.file_encrypt_signer_combo.setVisible(enc_sign_visible)
 
         verify_mode = action == "verify"
-        self.file_signature_edit.setVisible(verify_mode)
-        self.file_signature_browse_btn.setVisible(verify_mode)
+        self.file_verify_mode_label.setVisible(verify_mode)
+        self.file_verify_mode.setVisible(verify_mode)
+        self.file_output_label.setVisible(not verify_mode)
+        self.file_output_edit.setVisible(not verify_mode)
+        self.file_output_browse_btn.setVisible(not verify_mode)
+        detached = verify_mode and self.file_verify_mode.currentIndex() == 0
+        self.file_signature_edit.setVisible(detached)
+        self.file_signature_browse_btn.setVisible(detached)
 
         # label is first widget in signature row
         sig_label = self.file_signature_row.itemAt(0).widget()
         if sig_label is not None:
-            sig_label.setVisible(verify_mode)
+            sig_label.setVisible(detached)
 
         if action == "encrypt":
             self.file_execute_btn.setText("Encrypt")
@@ -1179,14 +1197,14 @@ class MainWindow(QMainWindow):
             return
         action = self.current_file_action
 
-        input_file = self.file_input_edit.text().strip()
+        input_file = self.file_input_edit.text()
 
         if not input_file:
             self._show_error("Missing input file", "Select input file first.")
             return
 
         if action == "encrypt":
-            output_file = self.file_output_edit.text().strip()
+            output_file = self.file_output_edit.text()
             if not output_file:
                 self._show_error("Missing output file", "Select output file first.")
                 return
@@ -1230,7 +1248,7 @@ class MainWindow(QMainWindow):
                 self._show_error("File encryption failed", msg)
 
         elif action == "decrypt":
-            output_file = self.file_output_edit.text().strip()
+            output_file = self.file_output_edit.text()
             if not output_file:
                 self._show_error("Missing output file", "Select output file first.")
                 return
@@ -1252,7 +1270,7 @@ class MainWindow(QMainWindow):
                 self._show_error("File decrypt failed", msg)
 
         elif action == "sign":
-            output_file = self.file_output_edit.text().strip()
+            output_file = self.file_output_edit.text()
             if not output_file:
                 self._show_error("Missing output file", "Select output file first.")
                 return
@@ -1287,12 +1305,14 @@ class MainWindow(QMainWindow):
                 self._show_error("File signing failed", msg)
 
         elif action == "verify":
-            signature_file = self.file_signature_edit.text().strip()
-            if not signature_file:
-                self._show_error(
-                    "Missing signature file", "Select detached signature file first."
-                )
-                return
+            signature_file = None
+            if self.file_verify_mode.currentIndex() == 0:
+                signature_file = self.file_signature_edit.text()
+                if not signature_file:
+                    self._show_error(
+                        "Missing signature file", "Select detached signature file first."
+                    )
+                    return
 
             result = gpg.verify_file_signature(input_file, signature_file)
             self._append_log("Verify file", result)

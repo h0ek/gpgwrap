@@ -19,6 +19,8 @@ def execute_process(
         while True:
             try:
                 stdout, stderr = process.communicate(data, timeout=0.1)
+                if cancelled is not None and cancelled.is_set():
+                    return subprocess.CompletedProcess(command, 130, b"", b"Operation cancelled.")
                 return subprocess.CompletedProcess(
                     command, process.returncode, stdout, stderr
                 )

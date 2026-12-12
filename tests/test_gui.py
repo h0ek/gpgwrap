@@ -266,3 +266,21 @@ def test_active_operation_keeps_its_original_service(window, monkeypatch):
     window.run_text_action()
     assert window.text_editor.toPlainText() == "original profile"
     assert "original description" in window.text_status_label.text()
+
+
+def test_text_editor_preserves_whole_clipboard_payload(window, app):
+    original = "  text\u00a0\u2028\u2029\r\nreturn\rwithout newline  "
+    app.clipboard().setText(original)
+    window.text_editor.paste()
+    assert window.text_editor.toPlainText() == original
+    window._copy_text(window.text_editor.toPlainText())
+    assert app.clipboard().text() == original
+    app.clipboard().clear()
+
+
+def test_replacing_full_text_preserves_decrypted_payload(window):
+    original = "  text\u00a0\r\nline   "
+    window.text_editor.setPlainText(original)
+    assert window.text_editor.toPlainText() == original
+    window.text_editor.appendPlainText("more")
+    assert window.text_editor.toPlainText() == "  text\u00a0\nline   \nmore"

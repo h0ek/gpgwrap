@@ -49,8 +49,13 @@ def test_profile_uses_its_own_key_store_and_agent(variable, tmp_path):
             if index == 0:
                 assert service.import_key_file(str(fixture)).ok
                 assert len(service.list_public_keys()) == 1
+            result = service.generate_key(
+                f"Agent test {index}", f"agent{index}@example.test",
+                "", "Modern ECC", "0", "test-only",
+            )
+            assert result.ok, result.error or result.stderr
             reply = subprocess.run(
-                [str(connect), "--homedir", profile.home, "GETINFO pid", "/bye"],
+                [str(connect), "--homedir", profile.home, "--no-autostart", "GETINFO pid", "/bye"],
                 check=True, text=True, capture_output=True, timeout=15,
             ).stdout
             pid = int(next(line[2:] for line in reply.splitlines() if line.startswith("D ")))

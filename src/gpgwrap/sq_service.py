@@ -11,6 +11,7 @@ from .profiles import BackendProfile
 
 
 FINGERPRINT = r"(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})"
+ENCRYPTED = re.compile(r"Encrypted(?: and protected)? using [A-Z0-9-]+(?:/[A-Z0-9-]+)?")
 REPORT = re.compile(
     r"(?P<trusted>[0-9]+)[ \u00a0]authenticated signatures?"
     r"(?P<rest>(?:, [0-9]+[ \u00a0][a-z -]+)*)\."
@@ -100,7 +101,7 @@ class SqService:
         return self._run(args, data, password, decode_stdout=decode_stdout)
 
     def _write(self, args, output_file, input_file=None, overwrite=False, *,
-               private=False, output_option="--output"):
+               private=False, output_option="--output", decrypt=False):
         try:
             with AtomicOutput(output_file, input_file, overwrite) as output:
                 command = [*args, output_option, str(output.temporary)]
@@ -108,6 +109,8 @@ class SqService:
                     command.append(str(Path(input_file).expanduser().resolve(strict=True)))
                 run = self._run_private if private else self._run
                 result = run(command)
+                if decrypt:
+                    self._decrypt_result(result)
                 if result.ok:
                     output.commit()
                 return result
@@ -215,7 +218,11 @@ class SqService:
         return result
 
     def _decrypt_result(self, result):
-        result.decryption_ok = result.ok
+        has_encryption = any(ENCRYPTED.fullmatch(line) for line in result.stderr.split("\n"))
+        result.decryption_ok = result.ok and has_encryption
+        if result.ok and not has_encryption:
+            result.ok = False
+            result.error = "sq did not report decryption. Use Verify for signed-only data."
         if not result.decryption_ok:
             result.stdout = ""
         return self._signature_summary(result, decrypt=True)
@@ -224,8 +231,8 @@ class SqService:
         return self._decrypt_result(self._run_private(["decrypt"], text.encode("utf-8")))
 
     def decrypt_file(self, input_file, output_file, overwrite=False):
-        return self._decrypt_result(
-            self._write(["decrypt"], output_file, input_file, overwrite, private=True)
+        return self._write(
+            ["decrypt"], output_file, input_file, overwrite, private=True, decrypt=True,
         )
 
     def clearsign_text(self, text, signer):
@@ -263,11 +270,17 @@ class SqService:
         except (OSError, UnicodeError) as error:
             return self._failure(f"Could not prepare verification: {error}")
 
-    def verify_file_signature(self, file_path, signature_path):
-        return self._verify([
-            "verify", "--signature-file", str(Path(signature_path).expanduser().absolute()),
-            str(Path(file_path).expanduser().absolute()),
-        ])
+    def verify_file_signature(self, file_path, signature_path=None):
+        source = str(Path(file_path).expanduser().absolute())
+        if signature_path is not None:
+            signature = str(Path(signature_path).expanduser().absolute())
+            return self._verify(["verify", "--signature-file", signature, source])
+        try:
+            with tempfile.TemporaryDirectory(prefix="gpgwrap-verify-") as directory:
+                temp = str(Path(directory) / "message")
+                return self._verify(["verify", "--message", "--output", temp, source])
+        except OSError as error:
+            return self._failure(f"Could not prepare verification: {error}")
 
     def import_key_file(self, file_path):
         return self._run(["cert", "import", str(Path(file_path).expanduser().absolute())])
